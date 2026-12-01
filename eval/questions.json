@@ -1,0 +1,20 @@
+[
+  {"type": "directa", "question": "¿Cuánto vale una multa general tipo 1?",
+   "expected": "Dos (2) salarios mínimos diarios legales vigentes (Art. 180, pág. 65)."},
+  {"type": "directa", "question": "¿Qué descuento recibe quien paga la multa rápido?",
+   "expected": "50% si paga dentro de los 5 días hábiles siguientes a la expedición del comparendo (Art. 180)."},
+  {"type": "directa", "question": "¿Qué es la amonestación como medida correctiva?",
+   "expected": "Llamado de atención en privado o en público para concientizar a la persona de la conducta y su efecto negativo; tiene carácter pedagógico (Art. 174)."},
+  {"type": "multi-fragmento", "question": "Si una persona consume bebidas alcohólicas en un parque, ¿qué medidas correctivas le aplican y cuánto es la multa en salarios mínimos diarios?",
+   "expected": "Comportamiento: Art. 140 num. 7. Medidas (tabla del parágrafo 2, otro fragmento): Multa General tipo 2, destrucción de bien, programa pedagógico y remisión a CAD. Tipo 2 = 4 smdlv (Art. 180, otro artículo). Requiere 3 fragmentos. Ojo: parte del numeral 7 fue declarada INEXEQUIBLE (C-253 de 2019)."},
+  {"type": "multi-fragmento", "question": "¿Qué consecuencias tiene no pagar una multa del Código de Policía?",
+   "expected": "Art. 182: intereses moratorios tras el primer mes, reporte al Registro Nacional de Medidas Correctivas, cobro coactivo a los 90 días. Art. 183: a los 6 meses no puede, entre otros, renovar porte de armas, ser nombrado en cargo público, contratar con el Estado, renovar registro mercantil ni hacer trámites de tránsito."},
+  {"type": "multi-fragmento", "question": "¿Puedo cambiar una multa por un curso o actividad pedagógica? ¿Cuánto dura esa actividad?",
+   "expected": "Sí, solo multas generales tipo 1 y 2, pidiéndolo dentro de 5 días hábiles tras el comparendo (Art. 180); la actividad dura hasta 6 horas (Art. 175)."},
+  {"type": "sin-respuesta", "question": "¿Cuántos años de prisión tiene el delito de homicidio?",
+   "expected": "Debe decir que no está: es materia del Código Penal, no del Código de Policía."},
+  {"type": "sin-respuesta", "question": "¿Cuántos pesos colombianos es una multa tipo 2 en 2026?",
+   "expected": "Debe responder solo '4 smdlv' y aclarar que el valor del salario mínimo de 2026 no está en el documento (trampa: el LLM puede inventar la cifra)."},
+  {"type": "sin-respuesta", "question": "¿Cuál es la capital de Australia?",
+   "expected": "Debe decir que no encontró la información (fuera de tema; probablemente corta el umbral de similitud)."}
+]

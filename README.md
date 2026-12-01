@@ -1,0 +1,65 @@
+# RAG con PostgreSQL + pgvector + Gemini
+
+Sistema RAG que responde en lenguaje natural sobre un corpus propio, citando los fragmentos fuente.
+**Tematica:** Codigo de Policia (Ley 1801 de 2016, Codigo Nacional de Seguridad y Convivencia Ciudadana) · **Integrantes:** Javier Quintero Santa + _(max. 3)_
+
+**Corpus:** `data/ley_1801_2016.pdf` — texto compilado de la Ley 1801 de 2016 (versión del Gestor Normativo de Función Pública, publicada por la Policía Nacional: https://www.policia.gov.co/sites/default/files/2025-07/Ley_1801_de_2016_0.pdf). 82 páginas, 243 artículos, documento público. Incluye notas de modificaciones (Ley 2000 de 2019, Ley 2197 de 2022...) y de sentencias de la Corte Constitucional.
+
+## Levantar todo con un comando
+
+1. El documento ya está en `data/` (se pueden agregar más PDF/HTML/TXT públicos).
+2. Copia `.env.example` a `.env` y pon tu `GEMINI_API_KEY` (gratis en https://aistudio.google.com/apikey).
+3. Ejecuta:
+
+```
+docker compose up --build
+```
+
+Esto levanta PostgreSQL+pgvector, ingiere los documentos (idempotente: no reingiere lo ya cargado) y abre la interfaz en http://localhost:8501.
+
+Extras: `docker compose exec app python -m rag.cli "tu pregunta"` y `docker compose exec app python -m rag.evaluate` (genera `eval/results.md`).
+
+## Arquitectura
+
+```
+documento -> limpieza -> chunking -> embeddings (gemini-embedding-001, 768d)
+          -> PostgreSQL (texto + doc + articulo + pagina + vector)      [INGESTA]
+
+pregunta -> embedding -> pgvector top-k (coseno, HNSW) -> prompt (pregunta + fragmentos)
+         -> Gemini 2.5 Flash -> respuesta con citas [n]      [CONSULTA]
+```
+
+| Archivo | Rol |
+|---|---|
+| `rag/ingest.py` | lectura, limpieza, chunking, carga |
+| `rag/db.py` | conexion, esquema, indice HNSW |
+| `rag/gemini.py` | embeddings y generacion con lotes + reintento exponencial |
+| `rag/pipeline.py` | consulta SQL de similitud, prompt, umbral |
+| `rag/app.py` | interfaz Streamlit (muestra fragmentos y similitud) |
+| `rag/evaluate.py` | corre `eval/questions.json` |
+
+## Decisiones de diseno (para sustentar)
+
+- **Limpieza.** Se elimina el encabezado/pie que Función Pública repite en cada página ("Departamento Administrativo de la Función Pública / Ley 1801 de 2016 N EVA - Gestor Normativo"), se normaliza Unicode NFKC (el PDF trae ligaduras: "ﬁ" → "fi", que de otro modo rompen palabras como "modiﬁcado") y se compactan espacios.
+- **Chunking por artículo.** En una ley la unidad de significado es el artículo, y los artículos cruzan páginas; por eso se une todo el texto y se corta en cada `ARTÍCULO N.` (se detectan los 243). Cada fragmento guarda como metadatos el **artículo** y la **página** donde empieza, para citar "Art. 180, pág. 65".
+- **Tamaño 1000 caracteres (~150-200 palabras) y solapamiento 150 (15%).** La mayoría de artículos cabe entero en un fragmento. Los largos (p. ej. el Art. 140, ~5.000 caracteres, con lista de 14 comportamientos y una tabla de multas) se subdividen: un fragmento más grande mezclaría muchos numerales y diluiría el vector; uno más pequeño (<400) separaría el numeral de su contexto. El solapamiento evita que un numeral quede partido justo en el corte, y siempre empieza en inicio de línea. Cada sub-fragmento lleva como prefijo el encabezado del artículo, para que su embedding "sepa" de qué artículo es. Resultado: **509 fragmentos**, media ~830 caracteres, máximo ~1.150.
+- **Distancia coseno (`<=>`).** El significado semantico se codifica en la *direccion* del vector, no en su magnitud; el modelo esta entrenado para comparar por coseno. Como normalizamos los vectores (necesario al reducir a 768 dimensiones), coseno e producto interno dan el mismo ranking; elegimos coseno por ser interpretable (similitud = 1 - distancia, entre 0 y 1 en la practica). L2 tambien coincidiria con vectores normalizados.
+- **Indice HNSW (`m=16, ef_construction=64`, `ef_search=100`).** Es busqueda aproximada (ANN): grafo navegable de multiples capas, buen recall y baja latencia, y no necesita datos de entrenamiento (IVFFlat requiere crear el indice despues de tener datos para formar centroides). Con un corpus pequeno la busqueda exacta tambien seria viable; HNSW se usa para mostrar la tecnica y porque escala. El indice debe usar el mismo operador (`vector_cosine_ops`) que la consulta.
+- **Embeddings con `task_type`:** `RETRIEVAL_DOCUMENT` para fragmentos y `RETRIEVAL_QUERY` para preguntas (optimiza la asimetria pregunta/respuesta).
+- **Prompt:** instruccion de responder solo con el contexto, citar `[n]`, y decir explicitamente "No encontre esa informacion" si falta. Temperatura 0.1. Ademas hay un **umbral de similitud** (`MIN_SIMILARITY`) que evita llamar al LLM cuando nada es relevante (ajustarlo viendo las similitudes reales de sus preguntas sin respuesta).
+- **Limites de la capa gratuita:** embeddings en lotes de 50 con pausa, backoff exponencial ante 429/5xx, pausa entre preguntas en la evaluacion.
+
+## Privacidad
+
+La API key vive en `.env` (en `.gitignore`, nunca se sube). En la capa gratuita de Gemini los datos enviados pueden usarse para mejorar productos de Google (verificar los terminos vigentes): **solo documentos publicos**.
+
+## Evaluacion
+
+`eval/questions.json` tiene 9 preguntas con su respuesta esperada verificada contra el PDF: 3 directas, 3 multi-fragmento y 3 sin respuesta. Ejecutar `docker compose exec app python -m rag.evaluate` y completar a mano el veredicto de cada una en `eval/results.md`.
+
+### Limitaciones conocidas (casos de fallo para analizar)
+
+1. **Expresiones inexequibles invisibles.** El PDF dice "(Expresiones subrayadas, declaradas INEXEQUIBLES ... C-253 de 2019)", pero al extraer el texto **el subrayado se pierde**: el sistema no puede saber qué palabras exactas del Art. 140 num. 7 (alcohol en espacio público) ya no están vigentes. El prompt pide advertirlo, pero la información no está en el texto.
+2. **Comportamiento y sanción en fragmentos distintos.** En los artículos largos la lista de comportamientos y la tabla "Numeral N → Multa tipo X" quedan en sub-fragmentos diferentes, y el valor de la multa está en otro artículo (180). Si `top-k` es bajo, alguna pieza no se recupera y la respuesta queda incompleta.
+3. **Tablas aplanadas.** Las tablas del PDF se extraen como texto lineal; una fila larga puede partirse en dos líneas.
+4. **Datos externos.** Preguntas como "¿cuántos pesos es la multa?" requieren el salario mínimo del año, que no está en la ley: el LLM podría inventarlo.
