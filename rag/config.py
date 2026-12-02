@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-EMBED_MODEL = os.environ.get("EMBED_MODEL", "gemini-embedding-001")
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "gemini-embedding-2")
 # Lista separada por comas: se usa el primero; si esta saturado (503) se pasa al siguiente.
 GEN_MODELS = [m.strip() for m in os.environ.get(
     "GEN_MODEL", "gemini-3.5-flash,gemini-3.1-flash-lite").split(",") if m.strip()]
