@@ -25,7 +25,9 @@ def with_retry(fn, max_tries: int = 6):
             return fn()
         except Exception as e:  # google.genai.errors.APIError
             code = getattr(e, "code", None)
-            retriable = code in (429, 500, 502, 503, 504) or "RESOURCE_EXHAUSTED" in str(e)
+            network = type(e).__module__.startswith(("httpx", "httpcore"))  # desconexiones, timeouts
+            retriable = (code in (429, 500, 502, 503, 504) or "RESOURCE_EXHAUSTED" in str(e)
+                         or network)
             if not retriable or attempt == max_tries - 1:
                 raise
             wait = min(2 ** (attempt + 1), 60)
@@ -38,32 +40,40 @@ def _normalize(m: np.ndarray) -> np.ndarray:
     return m / np.linalg.norm(m, axis=1, keepdims=True)
 
 
-def embed(texts: list[str], task_type: str, batch_size: int = 50, pause: float = 1.0) -> np.ndarray:
-    """task_type: RETRIEVAL_DOCUMENT para fragmentos, RETRIEVAL_QUERY para preguntas."""
-    out = []
-    for i in range(0, len(texts), batch_size):
-        batch = texts[i : i + batch_size]
-        res = with_retry(
-            lambda: client().models.embed_content(
-                model=config.EMBED_MODEL,
-                contents=batch,
-                config=types.EmbedContentConfig(
-                    task_type=task_type, output_dimensionality=config.EMBED_DIM
-                ),
-            )
-        )
-        out.extend(e.values for e in res.embeddings)
-        if i + batch_size < len(texts):
-            time.sleep(pause)  # respeta RPM de la capa gratuita
-    return _normalize(np.array(out, dtype=np.float32))
+def embed(texts: list[str], task_type: str) -> np.ndarray:
+    """Embeddings de UN lote (el que llama decide el tamano del lote y las pausas).
+    task_type: RETRIEVAL_DOCUMENT para fragmentos, RETRIEVAL_QUERY para preguntas."""
+    res = with_retry(
+        lambda: client().models.embed_content(
+            model=config.EMBED_MODEL,
+            contents=texts,
+            config=types.EmbedContentConfig(
+                task_type=task_type, output_dimensionality=config.EMBED_DIM
+            ),
+        ),
+        max_tries=8,
+    )
+    return _normalize(np.array([e.values for e in res.embeddings], dtype=np.float32))
 
 
 def generate(prompt: str, system: str) -> str:
-    res = with_retry(
-        lambda: client().models.generate_content(
-            model=config.GEN_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(system_instruction=system, temperature=0.1),
-        )
-    )
-    return res.text or ""
+    """Prueba los modelos de GEN_MODELS en orden; si uno sigue saturado tras reintentar, usa el siguiente."""
+    last = None
+    for i, model in enumerate(config.GEN_MODELS):
+        is_last = i == len(config.GEN_MODELS) - 1
+        try:
+            res = with_retry(
+                lambda: client().models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(system_instruction=system, temperature=0.1),
+                ),
+                max_tries=6 if is_last else 3,
+            )
+            return res.text or ""
+        except Exception as e:
+            last = e
+            if is_last or getattr(e, "code", None) not in (404, 429, 500, 503):
+                raise
+            print(f"  [{model} no disponible ({getattr(e, 'code', '?')}), probando {config.GEN_MODELS[i + 1]}]")
+    raise last

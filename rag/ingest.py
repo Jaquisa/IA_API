@@ -10,6 +10,7 @@ Estrategia de fragmentacion (ver README):
 import bisect
 import re
 import sys
+import time
 import unicodedata
 from pathlib import Path
 
@@ -120,20 +121,29 @@ def main() -> None:
         print(f"No hay documentos en {config.DATA_DIR}/. Agrega PDFs/HTML/TXT publicos.")
         return
     for path in files:
-        done = conn.execute("SELECT count(*) FROM chunks WHERE doc = %s", (path.name,)).fetchone()[0]
-        if done:
-            print(f"= {path.name}: ya ingerido ({done} fragmentos), se omite")
-            continue
         chunks = chunk_document(read_pages(path), config.CHUNK_SIZE, config.CHUNK_OVERLAP)
-        print(f"+ {path.name}: {len(chunks)} fragmentos, generando embeddings...")
-        vecs = gemini.embed([c["content"] for c in chunks], "RETRIEVAL_DOCUMENT")
-        with conn.cursor() as cur:
-            cur.executemany(
-                "INSERT INTO chunks (doc, article, page, chunk_idx, content, embedding) "
-                "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                [(path.name, c["article"], c["page"], i, c["content"], v)
-                 for i, (c, v) in enumerate(zip(chunks, vecs))],
-            )
+        have = {r[0] for r in conn.execute("SELECT chunk_idx FROM chunks WHERE doc = %s", (path.name,))}
+        todo = [(i, c) for i, c in enumerate(chunks) if i not in have]
+        if not todo:
+            print(f"= {path.name}: ya ingerido ({len(have)} fragmentos), se omite")
+            continue
+        print(f"+ {path.name}: {len(chunks)} fragmentos ({len(have)} ya guardados), faltan {len(todo)}")
+        # Lotes pequenos + pausa para respetar los limites de la capa gratuita; se guarda
+        # cada lote al terminar, asi una interrupcion se retoma sin perder avance.
+        B = config.EMBED_BATCH
+        for s in range(0, len(todo), B):
+            batch = todo[s : s + B]
+            vecs = gemini.embed([c["content"] for _, c in batch], "RETRIEVAL_DOCUMENT")
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "INSERT INTO chunks (doc, article, page, chunk_idx, content, embedding) "
+                    "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                    [(path.name, c["article"], c["page"], i, c["content"], v)
+                     for (i, c), v in zip(batch, vecs)],
+                )
+            print(f"  {min(s + B, len(todo))}/{len(todo)} guardados", flush=True)
+            if s + B < len(todo):
+                time.sleep(config.EMBED_PAUSE)
         print("  listo.")
     total = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
     print(f"Total de fragmentos en la base: {total}")

@@ -1,4 +1,4 @@
-# RAG con PostgreSQL + pgvector + Gemini
+﻿# RAG con PostgreSQL + pgvector + Gemini
 
 Sistema RAG que responde en lenguaje natural sobre un corpus propio, citando los fragmentos fuente.
 **Tematica:** Codigo de Policia (Ley 1801 de 2016, Codigo Nacional de Seguridad y Convivencia Ciudadana) · **Integrantes:** Javier Quintero Santa + _(max. 3)_
@@ -26,7 +26,7 @@ documento -> limpieza -> chunking -> embeddings (gemini-embedding-001, 768d)
           -> PostgreSQL (texto + doc + articulo + pagina + vector)      [INGESTA]
 
 pregunta -> embedding -> pgvector top-k (coseno, HNSW) -> prompt (pregunta + fragmentos)
-         -> Gemini 2.5 Flash -> respuesta con citas [n]      [CONSULTA]
+         -> Gemini (gemini-3.5-flash, respaldo gemini-3.1-flash-lite) -> respuesta con citas [n]      [CONSULTA]
 ```
 
 | Archivo | Rol |
@@ -46,8 +46,8 @@ pregunta -> embedding -> pgvector top-k (coseno, HNSW) -> prompt (pregunta + fra
 - **Distancia coseno (`<=>`).** El significado semantico se codifica en la *direccion* del vector, no en su magnitud; el modelo esta entrenado para comparar por coseno. Como normalizamos los vectores (necesario al reducir a 768 dimensiones), coseno e producto interno dan el mismo ranking; elegimos coseno por ser interpretable (similitud = 1 - distancia, entre 0 y 1 en la practica). L2 tambien coincidiria con vectores normalizados.
 - **Indice HNSW (`m=16, ef_construction=64`, `ef_search=100`).** Es busqueda aproximada (ANN): grafo navegable de multiples capas, buen recall y baja latencia, y no necesita datos de entrenamiento (IVFFlat requiere crear el indice despues de tener datos para formar centroides). Con un corpus pequeno la busqueda exacta tambien seria viable; HNSW se usa para mostrar la tecnica y porque escala. El indice debe usar el mismo operador (`vector_cosine_ops`) que la consulta.
 - **Embeddings con `task_type`:** `RETRIEVAL_DOCUMENT` para fragmentos y `RETRIEVAL_QUERY` para preguntas (optimiza la asimetria pregunta/respuesta).
-- **Prompt:** instruccion de responder solo con el contexto, citar `[n]`, y decir explicitamente "No encontre esa informacion" si falta. Temperatura 0.1. Ademas hay un **umbral de similitud** (`MIN_SIMILARITY`) que evita llamar al LLM cuando nada es relevante (ajustarlo viendo las similitudes reales de sus preguntas sin respuesta).
-- **Limites de la capa gratuita:** embeddings en lotes de 50 con pausa, backoff exponencial ante 429/5xx, pausa entre preguntas en la evaluacion.
+- **Prompt:** instruccion de responder solo con el contexto, citar `[n]`, y decir explicitamente "No encontre esa informacion" si falta. Temperatura 0.1. Ademas hay un **umbral de similitud** (`MIN_SIMILARITY`) que evita llamar al LLM cuando nada es relevante; calibrado en 0.62 con las similitudes medidas: preguntas fuera de tema 0.52-0.59, relevantes 0.69-0.76.
+- **Limites de la capa gratuita:** embeddings en lotes de 20 con pausa de 8 s y guardado por lote (la ingesta se retoma si se interrumpe), backoff exponencial ante 429/5xx/errores de red, y lista de modelos de generacion con respaldo cuando uno responde 503.
 
 ## Privacidad
 
@@ -57,9 +57,12 @@ La API key vive en `.env` (en `.gitignore`, nunca se sube). En la capa gratuita 
 
 `eval/questions.json` tiene 9 preguntas con su respuesta esperada verificada contra el PDF: 3 directas, 3 multi-fragmento y 3 sin respuesta. Ejecutar `docker compose exec app python -m rag.evaluate` y completar a mano el veredicto de cada una en `eval/results.md`.
 
+**Resultado: 6 aciertos, 2 parciales, 1 fallo parcial.** Análisis completo en [`docs/ANALISIS.md`](docs/ANALISIS.md).
+
 ### Limitaciones conocidas (casos de fallo para analizar)
 
 1. **Expresiones inexequibles invisibles.** El PDF dice "(Expresiones subrayadas, declaradas INEXEQUIBLES ... C-253 de 2019)", pero al extraer el texto **el subrayado se pierde**: el sistema no puede saber qué palabras exactas del Art. 140 num. 7 (alcohol en espacio público) ya no están vigentes. El prompt pide advertirlo, pero la información no está en el texto.
 2. **Comportamiento y sanción en fragmentos distintos.** En los artículos largos la lista de comportamientos y la tabla "Numeral N → Multa tipo X" quedan en sub-fragmentos diferentes, y el valor de la multa está en otro artículo (180). Si `top-k` es bajo, alguna pieza no se recupera y la respuesta queda incompleta.
 3. **Tablas aplanadas.** Las tablas del PDF se extraen como texto lineal; una fila larga puede partirse en dos líneas.
 4. **Datos externos.** Preguntas como "¿cuántos pesos es la multa?" requieren el salario mínimo del año, que no está en la ley: el LLM podría inventarlo.
+
