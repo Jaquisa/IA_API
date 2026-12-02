@@ -43,10 +43,12 @@ def _normalize(m: np.ndarray) -> np.ndarray:
 def embed(texts: list[str], task_type: str) -> np.ndarray:
     """Embeddings de UN lote (el que llama decide el tamano del lote y las pausas).
     task_type: RETRIEVAL_DOCUMENT para fragmentos, RETRIEVAL_QUERY para preguntas."""
+    # Cada texto va como su propio Content: con gemini-embedding-2, una lista de strings se
+    # fusiona en UN solo vector; asi se obtiene un vector por texto.
     res = with_retry(
         lambda: client().models.embed_content(
             model=config.EMBED_MODEL,
-            contents=texts,
+            contents=[types.Content(parts=[types.Part(text=t)]) for t in texts],
             config=types.EmbedContentConfig(
                 task_type=task_type, output_dimensionality=config.EMBED_DIM
             ),

@@ -51,6 +51,47 @@ def clean(text: str) -> str:
     return text.strip()
 
 
+NUM_ITEM = re.compile(r"^(\d+)\.\s+(.*)")
+TABLE_ROW = re.compile(r"^Numeral\s+(\d+)\b\s*(.*)")
+STOP = ("Numeral", "(", "PARÁGRAFO", "ARTÍCULO", "COMPORTAMIENTOS")
+
+
+def enrich_tables(body: str) -> str:
+    """Las tablas 'Numeral N -> medida correctiva' de un articulo no dicen QUE comportamiento
+    sancionan (solo el numero), asi que su embedding no se parece a ninguna pregunta.
+    Se reescribe cada fila anteponiendo el texto del numeral N del mismo articulo:
+        'Numeral 7 Multa tipo 2; ...'  ->
+        'Numeral 7 [Consumir bebidas alcoholicas ...] -> MEDIDA CORRECTIVA: Multa tipo 2; ...'"""
+    lines = body.split("\n")
+    # 1. Comportamientos numerados (primera aparicion de cada numero = lista principal).
+    behaviors, cur = {}, None
+    for ln in lines:
+        m = NUM_ITEM.match(ln)
+        if m and m.group(1) not in behaviors:
+            cur = m.group(1)
+            behaviors[cur] = m.group(2)
+        elif cur and not ln.startswith(STOP) and not NUM_ITEM.match(ln):
+            behaviors[cur] += " " + ln
+        else:
+            cur = None
+    if not behaviors:
+        return body
+    # 2. Reescribir las filas de la tabla.
+    out, i = [], 0
+    while i < len(lines):
+        m = TABLE_ROW.match(lines[i])
+        if not m or m.group(1) not in behaviors:
+            out.append(lines[i]); i += 1; continue
+        row = m.group(2)
+        i += 1
+        while i < len(lines) and not lines[i].startswith(STOP) and lines[i].strip():
+            row += " " + lines[i]; i += 1
+        what = behaviors[m.group(1)].strip()
+        what = what[:300] + ("..." if len(what) > 300 else "")
+        out.append(f"Numeral {m.group(1)} [{what}] -> MEDIDA CORRECTIVA: {row.strip()}")
+    return "\n".join(out)
+
+
 def split_text(text: str, size: int, overlap: int) -> list[tuple[int, str]]:
     """Ventana deslizante que prefiere cortar en salto de linea > oracion > espacio.
     Devuelve [(offset_inicio, texto)]."""
@@ -104,8 +145,8 @@ def chunk_document(pages: list[tuple[int, str]], size: int, overlap: int) -> lis
     # 3. Subdividir articulos largos, anteponiendo el encabezado del articulo.
     chunks = []
     for article, base, body in units:
-        body = body.strip()
-        header = body.split("\n", 1)[0][:160] if article not in ("-", "preambulo") else ""
+        body = enrich_tables(body.strip())
+        header =body.split("\n", 1)[0][:160] if article not in ("-", "preambulo") else ""
         for j, (off, piece) in enumerate(split_text(body, size, overlap)):
             content = piece if (j == 0 or not header) else f"{header} [...]\n{piece}"
             chunks.append({"article": article, "page": page_of(base + off), "part": j, "content": content})
